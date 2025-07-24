@@ -1,58 +1,112 @@
 package session
 
-// import (
-// 	"GETSEPOLIA/internal/api"
-// 	"GETSEPOLIA/internal/browser"
-// 	"GETSEPOLIA/internal/captcha"
-// 	"context"
-// 	"fmt"
-// 	"log"
-// 	"time"
-// )
+import (
+	"GETSEPOLIA/internal/browser"
+	"GETSEPOLIA/internal/captcha"
+	"fmt"
+	"log"
+	"time"
 
-// func AttemptStartMining(ctx context.Context, ethAddress, proxy string) error {
-// 	log.Println("Переходимо на сайт...")
-// 	if err := browser.NavigateToURL(ctx, "https://sepolia-faucet.pk910.de/"); err != nil {
-// 		return err
-// 	}
+	"github.com/chromedp/chromedp"
+)
 
-// 	if err := browser.EnterETHAddress(ctx, ethAddress); err != nil {
-// 		return err
-// 	}
+func StartSession(ethAddress string, proxy string) error {
+	ctx, cancel := browser.NewBrowserContext(proxy)
+	defer cancel()
 
-// 	captchaType, err := browser.DetectCaptchaType(ctx)
-// 	if err != nil {
-// 		return fmt.Errorf("не вдалося визначити тип капчі: %w", err)
-// 	}
+	for attempt := 1; attempt <= 3; attempt++ {
 
-// 	switch captchaType {
-// 	case browser.CaptchaTypeHCaptcha:
-// 		log.Println("Розв'язуємо hCaptcha...")
-// 		token, userAgent, err := captcha.SolveHCaptcha(proxy)
-// 		if err != nil {
-// 			return fmt.Errorf("не вдалося розв'язати hCaptcha: %w", err)
-// 		}
+		if attempt == 1 {
+			if err := browser.NavigateToURL(ctx, "https://sepolia-faucet.pk910.de/"); err != nil {
+				log.Fatalf("Перехід на сторінку: %w", err)
+				return err
+			}
+		} else {
+			if err := browser.RefreshPage(ctx); err != nil {
+				log.Fatalf("не вдалося оновити сторінку: %w", err)
+				return err
+			}
+		}
 
-// 		if err := api.StartMiningSession(ethAddress, token, userAgent); err != nil {
-// 			return fmt.Errorf("помилка при старті сесії з hCaptcha: %w", err)
-// 		}
+		err := browser.EnterETHAddress(ctx, ethAddress)
+		if err != nil {
+			log.Fatalf("Не вдалося ввести адресу: %v", err)
+			return err
+		}
 
-// 	case browser.CaptchaTypeRecaptcha:
-// 		log.Println("Розв'язуємо reCAPTCHA...")
-// 		token, userAgent, err := captcha.SolveRecaptcha()
-// 		if err != nil {
-// 			return fmt.Errorf("не вдалося розв'язати reCAPTCHA: %w", err)
-// 		}
+		//Solve CAPTCHA
+		captchaType, err := browser.DetectCaptchaType(ctx)
+		if err != nil {
+			log.Printf("Не вдалося визначити тип капчі: %v", err)
+			continue
+		}
+		if captchaType == browser.CaptchaTypeHCaptcha {
+			captchaToken, _, err := captcha.SolveHCaptcha(proxy)
+			if err != nil {
+				log.Printf("Не вдалося вирішити капчу: %v", err)
+				continue
+			}
 
-// 		if err := api.StartMiningSession(ethAddress, token, userAgent); err != nil {
-// 			return fmt.Errorf("помилка при старті сесії з reCAPTCHA: %w", err)
-// 		}
+			err = browser.InjectCaptchaToken(ctx, captchaToken)
+			if err != nil {
+				log.Printf("Помилка вставки капча-токену: %v", err)
+				continue
+			}
+		}
+		if captchaType == browser.CaptchaTypeRecaptcha {
+			captchaToken, err := captcha.SolveReCAPTCHA()
+			if err != nil {
+				log.Printf("Не вдалося вирішити капчу: %v", err)
+				continue
+			}
+			err = chromedp.Run(ctx,
+				chromedp.Evaluate(fmt.Sprintf(`document.querySelector('textarea[name="g-recaptcha-response"]').value = '%s'`, captchaToken), nil),
+				chromedp.Evaluate(fmt.Sprintf(`document.getElementById('g-recaptcha-response').innerHTML = '%s'`, captchaToken), nil),
+				chromedp.Sleep(2*time.Second),
+			)
+			if err != nil {
+				log.Printf("Не вдалося вставити токен капчі: %v", err)
+				continue
+			}
+		}
 
-// 	default:
-// 		return fmt.Errorf("не виявлено підтримуваної капчі")
-// 	}
+		err = browser.ClickStartMining(ctx)
+		time.Sleep(3 * time.Second)
+		if err != nil {
+			log.Fatalf("Не вдалося натиснути кнопку Start Mining: %v", err)
+			continue
+		}
 
-// 	log.Println("Майнінг сесію успішно запущено! Очікуємо перед закриттям браузера...")
-// 	time.Sleep(30 * time.Second)
-// 	return nil
-// }
+		invalideCaptcha, _ := browser.CheckForInvalidCaptchaError(ctx)
+		if invalideCaptcha {
+			log.Println("[INVALID_CAPTCHA] — повторюємо спробу...")
+			continue
+		}
+		break
+	}
+
+	log.Println("Кнопку натиснуто. Очікуємо на відкриття вікна майнінгу...")
+	time.Sleep(30 * time.Second)
+
+	log.Println("[✓] Майнінг запущено. Починаємо моніторинг...")
+	reward, err := browser.MonitorMiningSession(ctx)
+	if err != nil {
+		log.Fatalf("Помилка моніторингу: %v", err)
+		return err
+	}
+	log.Printf("Адрес гаманця:%v Нагорода:%f", ethAddress, reward)
+
+	err = browser.ClickStopMining(ctx)
+	if err != nil {
+		log.Fatalf("Не вдалося натиснути кнопку Stop Mining: %v", err)
+		return err
+	}
+	time.Sleep(4 * time.Second)
+	err = browser.ClickClaimRewards(ctx)
+	if err != nil {
+		log.Fatalf("Не вдалося натиснути кнопку Claim rewawrds: %v", err)
+		return err
+	}
+	time.Sleep(10 * time.Second)
+	return nil
+}

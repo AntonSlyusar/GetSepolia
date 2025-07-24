@@ -43,7 +43,7 @@ func SolveHCaptcha(proxy string) (string, string, error) {
 
 	client := &http.Client{}
 	if proxy != "" {
-		proxyURL, err := url.Parse("http://" + proxy)
+		proxyURL, err := url.Parse(proxy)
 		if err != nil {
 			return "", "", fmt.Errorf("неправильна адреса проксі: %w", err)
 		}
