@@ -5,6 +5,7 @@ import (
 	"GETSEPOLIA/internal/captcha"
 	"fmt"
 	"log"
+	"log/slog"
 	"time"
 
 	"github.com/chromedp/chromedp"
@@ -18,45 +19,45 @@ func StartSession(ethAddress string, proxy string) error {
 
 		if attempt == 1 {
 			if err := browser.NavigateToURL(ctx, "https://sepolia-faucet.pk910.de/"); err != nil {
-				log.Fatalf("Перехід на сторінку: %w", err)
+				slog.Error("Перехід на сторінку:", "error", err)
 				return err
 			}
 		} else {
 			if err := browser.RefreshPage(ctx); err != nil {
-				log.Fatalf("не вдалося оновити сторінку: %w", err)
+				slog.Error("не вдалося оновити сторінку:", "error", err)
 				return err
 			}
 		}
-
+		
+		time.Sleep(4 * time.Second)
 		err := browser.EnterETHAddress(ctx, ethAddress)
 		if err != nil {
-			log.Fatalf("Не вдалося ввести адресу: %v", err)
+			slog.Error("Не вдалося ввести адресу:",  "error", err)
 			return err
 		}
 
-		//Solve CAPTCHA
 		captchaType, err := browser.DetectCaptchaType(ctx)
 		if err != nil {
-			log.Printf("Не вдалося визначити тип капчі: %v", err)
+			slog.Error("Не вдалося визначити тип капчі:", "error", err)
 			continue
 		}
 		if captchaType == browser.CaptchaTypeHCaptcha {
 			captchaToken, _, err := captcha.SolveHCaptcha(proxy)
 			if err != nil {
-				log.Printf("Не вдалося вирішити капчу: %v", err)
+				slog.Error("Не вдалося вирішити капчу:",  "error", err)
 				continue
 			}
 
 			err = browser.InjectCaptchaToken(ctx, captchaToken)
 			if err != nil {
-				log.Printf("Помилка вставки капча-токену: %v", err)
+				slog.Error("Помилка вставки капча-токену:",  "error", err)
 				continue
 			}
 		}
 		if captchaType == browser.CaptchaTypeRecaptcha {
 			captchaToken, err := captcha.SolveReCAPTCHA()
 			if err != nil {
-				log.Printf("Не вдалося вирішити капчу: %v", err)
+				slog.Error("Не вдалося вирішити капчу:",  "error", err)
 				continue
 			}
 			err = chromedp.Run(ctx,
@@ -65,7 +66,7 @@ func StartSession(ethAddress string, proxy string) error {
 				chromedp.Sleep(2*time.Second),
 			)
 			if err != nil {
-				log.Printf("Не вдалося вставити токен капчі: %v", err)
+				slog.Error("Не вдалося вставити токен капчі:",  "error", err)
 				continue
 			}
 		}
@@ -73,38 +74,44 @@ func StartSession(ethAddress string, proxy string) error {
 		err = browser.ClickStartMining(ctx)
 		time.Sleep(3 * time.Second)
 		if err != nil {
-			log.Fatalf("Не вдалося натиснути кнопку Start Mining: %v", err)
+			slog.Error("Не вдалося натиснути кнопку Start Mining:",  "error", err)
 			continue
 		}
 
-		invalideCaptcha, _ := browser.CheckForInvalidCaptchaError(ctx)
+		time.Sleep(3 * time.Second)
+		invalideCaptcha, err := browser.CheckForInvalidCaptchaError(ctx)
+		if invalideCaptcha && attempt == 3 {
+			slog.Info("[INVALID_CAPTCHA] — після 3 спроб")
+			return err
+		}
 		if invalideCaptcha {
-			log.Println("[INVALID_CAPTCHA] — повторюємо спробу...")
+			slog.Info("[INVALID_CAPTCHA] — повторюємо спробу...")
 			continue
 		}
 		break
 	}
 
-	log.Println("Кнопку натиснуто. Очікуємо на відкриття вікна майнінгу...")
+	slog.Info("Кнопку натиснуто. Очікуємо на відкриття вікна майнінгу...")
 	time.Sleep(30 * time.Second)
 
-	log.Println("[✓] Майнінг запущено. Починаємо моніторинг...")
+	slog.Info("[✓] Майнінг запущено. Починаємо моніторинг...")
 	reward, err := browser.MonitorMiningSession(ctx)
 	if err != nil {
+		slog.Error("Помилка моніторингу:",  "error", err)
 		log.Fatalf("Помилка моніторингу: %v", err)
 		return err
 	}
-	log.Printf("Адрес гаманця:%v Нагорода:%f", ethAddress, reward)
+	slog.Info(fmt.Sprintf("Адрес гаманця:%v Нагорода:%f", ethAddress, reward))
 
 	err = browser.ClickStopMining(ctx)
 	if err != nil {
-		log.Fatalf("Не вдалося натиснути кнопку Stop Mining: %v", err)
+		slog.Error("Не вдалося натиснути кнопку Stop Mining:",  "error", err)
 		return err
 	}
 	time.Sleep(4 * time.Second)
 	err = browser.ClickClaimRewards(ctx)
 	if err != nil {
-		log.Fatalf("Не вдалося натиснути кнопку Claim rewawrds: %v", err)
+		slog.Error("Не вдалося натиснути кнопку Claim rewawrds:",  "error", err)
 		return err
 	}
 	time.Sleep(10 * time.Second)

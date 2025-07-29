@@ -189,8 +189,6 @@ func CheckForInvalidCaptchaError(ctx context.Context) (bool, error) {
 	return exists, nil
 }
 
-// WaitForMiningAndClaim чекає, поки на сторінці з'явиться кнопка "Claim reward", і натискає її.
-// Параметр durationHours вказує, скільки годин чекати до натискання.
 func WaitForMiningAndClaim(ctx context.Context, durationHours time.Duration) error {
 	log.Printf("Чекаємо %v годин до натискання кнопки 'Claim reward'...", durationHours)
 	time.Sleep(durationHours * time.Hour) // Чекаємо задану кількість годин
@@ -234,20 +232,19 @@ func ClickStartMining(ctx context.Context) error {
 func MonitorMiningSession(ctx context.Context) (float64, error) {
 	start := time.Now()
 	lastLog := time.Now()
-	var reward float64
+	var minedReward float64
 	for {
 		reward, hours, minutes, err := GetMiningStatus(ctx)
 		if err != nil {
-			log.Printf("[Моніторинг] Помилка: %v", err)
-			continue
+			return 0, fmt.Errorf("[Моніторинг] Помилка: %v", err)
 		}
-
+		minedReward = reward
 		if time.Since(lastLog) >= 2*time.Minute {
 			log.Printf("[Моніторинг] Reward: %.3f SepETH, Time left: %dh %dmin", reward, hours, minutes)
 			lastLog = time.Now()
 		}
 
-		if reward >= 0.06 || (hours == 0 && minutes < 60) {
+		if reward >= 2.06 || (hours == 0 && minutes < 60) {
 			log.Println("[Моніторинг] Досягнуто умов — завершуємо моніторинг")
 			break
 		}
@@ -256,7 +253,7 @@ func MonitorMiningSession(ctx context.Context) (float64, error) {
 	}
 
 	log.Printf("[Моніторинг] Сесія завершена через %.0f хвилин", time.Since(start).Minutes())
-	return reward, nil
+	return minedReward, nil
 }
 
 func ClickStopMining(ctx context.Context) error {
@@ -280,21 +277,18 @@ func GetMiningStatus(ctx context.Context) (float64, int, int, error) {
 		chromedp.Text(`//div[@class='status-title' and text()='Remaining Session Time:']/parent::div/following-sibling::div[@class='col-6']/div[@class='status-value']`, &timeStr, chromedp.NodeVisible, chromedp.BySearch),
 	)
 	if err != nil {
-		log.Printf("[DEBUG] Не вдалося зчитати текст елементів: %v", err)
 		return 0, 0, 0, fmt.Errorf("не вдалося зчитати елементи: %w", err)
 	}
 
 	rewardStr = strings.TrimSpace(strings.Replace(rewardStr, "SepETH", "", 1))
 	reward, err := strconv.ParseFloat(rewardStr, 64)
 	if err != nil {
-		log.Printf("[DEBUG] Парсинг reward помилка: %v", err)
 		return 0, 0, 0, fmt.Errorf("не вдалося розпарсити reward: %w", err)
 	}
 
 	var hours, minutes int
 	_, err = fmt.Sscanf(timeStr, "%dh %dmin", &hours, &minutes)
 	if err != nil {
-		log.Printf("[DEBUG] Парсинг часу помилка: %v", err)
 		return reward, 0, 0, fmt.Errorf("не вдалося розпарсити час: %w", err)
 	}
 
